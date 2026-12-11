@@ -186,6 +186,53 @@ def load_group_results(path: Path) -> pd.DataFrame:
     return frame
 
 
+
+def summarize_requests(path: Path) -> pd.DataFrame:
+    """Average request probabilities within scenarios, then weight scenarios equally."""
+    data = pd.read_csv(path)
+    required = {"scenario_id", "request_id", "drt_access_probability",
+                "walk_within_threshold", "transit_within_threshold"}
+    missing = required.difference(data.columns)
+    if missing:
+        raise ValueError(f"Missing request columns: {sorted(missing)}")
+    if data[["scenario_id", "request_id"]].isna().any().any():
+        raise ValueError("Scenario and request identifiers must be present.")
+    if data.duplicated(["scenario_id", "request_id"]).any():
+        raise ValueError("Expected one consensus row per scenario and request.")
+    for column in ["walk_within_threshold", "transit_within_threshold"]:
+        normalized = data[column].astype(str).str.strip().str.lower()
+        mapping = {"true": 1.0, "false": 0.0, "1": 1.0, "0": 0.0,
+                   "1.0": 1.0, "0.0": 0.0}
+        data[column] = normalized.map(mapping)
+    data["drt_access_probability"] = pd.to_numeric(
+        data["drt_access_probability"], errors="coerce")
+    rate_columns = ["drt_access_probability", "walk_within_threshold",
+                    "transit_within_threshold"]
+    if data[rate_columns].isna().any().any():
+        raise ValueError("Missing or invalid accessibility values.")
+    if not data[rate_columns].apply(lambda x: x.between(0, 1).all()).all():
+        raise ValueError("Accessibility values must be between zero and one.")
+    rows = []
+    attributes = ["is_gap", "is_low_income", "is_no_car", "is_older",
+                  "is_80plus", "is_disabled", "is_student", "sector_group",
+                  "gender_group", "age_group"]
+    for attribute in attributes:
+        if attribute not in data:
+            continue
+        for value, group in data.dropna(subset=[attribute]).groupby(attribute):
+            scenario_rates = group.groupby("scenario_id")[rate_columns].mean()
+            rates = scenario_rates.mean()
+            rows.append({
+                "group_variable": attribute, "group_value": value,
+                "n_requests": len(group), "n_scenarios": len(scenario_rates),
+                "drt_expected_access_rate": rates["drt_access_probability"],
+                "walking_access_rate": rates["walk_within_threshold"],
+                "transit_access_rate": rates["transit_within_threshold"],
+                "aggregation_method": "equal_scenario_mean",
+            })
+    return pd.DataFrame(rows)
+
+
 def find_group_row(
     frame: pd.DataFrame,
     spec: dict[str, object],
@@ -249,6 +296,7 @@ def build_group_table(frame: pd.DataFrame) -> pd.DataFrame:
             {
                 "Group": spec["label"],
                 "Requests": requests_value,
+                "Valid scenarios": int(row["n_scenarios"]),
                 "DRT within-15-minute rate": drt,
                 "Walking within-15-minute rate": walking,
                 "GTFS transit within-15-minute rate": transit,
@@ -273,10 +321,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--input",
-        default=(
-            "outputs/metrics/multimodal_evaluation/"
-            "group_drt_vs_benchmarks.csv"
-        ),
+        default=None,
+        help="Optional group summary, marked aggregation_method=equal_scenario_mean.",
+    )
+    parser.add_argument(
+        "--request-input",
+        default="outputs/metrics/multimodal_evaluation/request_consensus_across_seeds.csv",
+        help="Request probabilities averaged across the same solver seeds for every request.",
     )
     parser.add_argument(
         "--output-dir",
@@ -446,20 +497,18 @@ def plot_figure(
 
 def main() -> None:
     args = parse_args()
-    input_path = Path(args.input)
-
-    if not input_path.exists():
-        raise FileNotFoundError(
-            f"Input not found: {input_path}\n"
-            "Generate the formal multimodal group output first."
-        )
-
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    table = build_group_table(
-        load_group_results(input_path)
-    )
+    if args.input:
+        summary = pd.read_csv(args.input)
+        if "aggregation_method" not in summary or not summary["aggregation_method"].eq("equal_scenario_mean").all():
+            raise ValueError("Use a scenario-averaged group CSV or provide --request-input.")
+        summary_path = Path(args.input)
+    else:
+        summary = summarize_requests(Path(args.request_input))
+        summary_path = output_dir / "group_drt_vs_benchmarks_scenario_mean.csv"
+        summary.to_csv(summary_path, index=False)
+    table = build_group_table(load_group_results(summary_path))
 
     plot_data_path = (
         output_dir

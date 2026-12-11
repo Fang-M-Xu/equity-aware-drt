@@ -26,9 +26,9 @@ SRC = PROJECT_ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-RUNNER_VERSION = "1.1-publication"
+RUNNER_VERSION = "2.0-scenario-mean-mixed-units"
 
-from config import load_config, path_from_config
+
 
 
 # ============================================================
@@ -92,7 +92,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         default="configs/base.yaml",
-        help="Formal competitive-experiment configuration.",
+        help="Formal configuration.",
     )
 
     parser.add_argument(
@@ -319,17 +319,9 @@ def favorable_relative_change(
     higher_is_better: bool,
 ) -> np.ndarray:
     """
-    Scenario-level favorable percentage change.
-
-    Benefit metric:
-        100 * (Proposed - Baseline) / Baseline
-
-    Cost/time metric:
-        100 * (Baseline - Proposed) / Baseline
-
-    Therefore:
-        positive = Proposed is better
-        negative = Proposed is worse
+    Rates: 100*(Proposed-Baseline), percentage points, including zero baselines.
+    Times: 100*(Baseline-Proposed)/Baseline, percent; zero baselines excluded.
+    Positive effects favor Proposed.
     """
 
     proposed = np.asarray(
@@ -358,46 +350,8 @@ def favorable_relative_change(
     )
 
     if higher_is_better:
-
-        result[
-            valid
-        ] = (
-            100.0
-            * (
-                proposed[
-                    valid
-                ]
-                -
-                baseline[
-                    valid
-                ]
-            )
-            /
-            baseline[
-                valid
-            ]
-        )
-
-    else:
-
-        result[
-            valid
-        ] = (
-            100.0
-            * (
-                baseline[
-                    valid
-                ]
-                -
-                proposed[
-                    valid
-                ]
-            )
-            /
-            baseline[
-                valid
-            ]
-        )
+        return 100.0 * (proposed - baseline)
+    result[valid] = 100.0 * (baseline[valid] - proposed[valid]) / baseline[valid]
 
     return result
 
@@ -414,7 +368,7 @@ def bootstrap_mean_ci(
 ]:
     """
     Bootstrap CI for the mean of paired scenario-level
-    favorable percentage changes.
+    effects (percentage points for rates; percent for times).
     """
 
     values = np.asarray(
@@ -614,6 +568,8 @@ def load_scenario_metrics(
             "Gap-origin service rate cannot be plotted."
         )
 
+    if frame.duplicated(["method", "scenario_id"]).any():
+        raise ValueError("Duplicate method/scenario rows: average solver seeds within each scenario first.")
     return frame
 
 
@@ -818,6 +774,9 @@ def calculate_comparison(
                         "label"
                     ],
 
+                "effect_unit": "percentage_points" if spec["higher_is_better"] else "percent",
+                "aggregation_method": "equal_scenario_mean",
+                "n_effect_scenarios": int(len(valid_change)),
                 "higher_is_better":
                     spec[
                         "higher_is_better"
@@ -844,13 +803,13 @@ def calculate_comparison(
                         )
                     ),
 
-                "favorable_change_pct":
+                "mean_effect":
                     mean_change,
 
-                "ci95_lower_pct":
+                "ci_lower":
                     lower,
 
-                "ci95_upper_pct":
+                "ci_upper":
                     upper,
 
                 "p_value":
@@ -901,9 +860,9 @@ def draw_panel(
     )
 
     for row_index, row in data.iterrows():
-        mean = float(row["favorable_change_pct"])
-        lower = float(row["ci95_lower_pct"])
-        upper = float(row["ci95_upper_pct"])
+        mean = float(row["mean_effect"])
+        lower = float(row["ci_lower"])
+        upper = float(row["ci_upper"])
 
         significant = bool(
             np.isfinite(row["p_value_holm"])
@@ -961,7 +920,7 @@ def draw_panel(
             )
 
             ax.annotate(
-                f"{mean:+.1f}%",
+                f"{mean:+.2f}" + (" pp" if row["effect_unit"] == "percentage_points" else "%"),
                 xy=(label_x, row_index),
                 xytext=(7, 0),
                 textcoords="offset points",
@@ -987,7 +946,7 @@ def draw_panel(
     ax.set_xlim(x_limits)
 
     ax.set_xlabel(
-        "Favorable change relative to baseline (%)",
+        "Service-rate difference (percentage points)" if data["effect_unit"].eq("percentage_points").all() else "Time reduction relative to baseline (%)",
         fontsize=10,
     )
 
@@ -1021,175 +980,32 @@ def draw_panel(
     )
 
 
-def plot_figure(
-    comparison_data: pd.DataFrame,
-    output_base: Path,
-    dpi: int,
-    alpha: float,
-) -> None:
-
-    random_data = (
-        comparison_data[
-            comparison_data["comparison"].eq("Proposed vs Random")
-        ]
-        .copy()
-    )
-
-    expected_data = (
-        comparison_data[
-            comparison_data["comparison"].eq(
-                "Proposed vs Expected-demand"
-            )
-        ]
-        .copy()
-    )
-
-    label_order = [item["label"] for item in METRICS]
-    order_map = {
-        label: index
-        for index, label in enumerate(label_order)
-    }
-
-    for data in [random_data, expected_data]:
-        data["_order"] = data["metric_label"].map(order_map)
-        data.sort_values("_order", inplace=True)
-        data.drop(columns=["_order"], inplace=True)
-        data.reset_index(drop=True, inplace=True)
-
-    all_values = pd.concat(
-        [
-            random_data["ci95_lower_pct"],
-            random_data["ci95_upper_pct"],
-            expected_data["ci95_lower_pct"],
-            expected_data["ci95_upper_pct"],
-        ],
-        ignore_index=True,
-    )
-    all_values = pd.to_numeric(
-        all_values,
-        errors="coerce",
-    ).dropna()
-
-    if all_values.empty:
-        x_min, x_max = -10.0, 10.0
-    else:
-        x_min = float(all_values.min())
-        x_max = float(all_values.max())
-        span = max(x_max - x_min, 10.0)
-        padding = 0.10 * span
-        x_min = min(x_min - padding, -5.0)
-        # Slightly more right-side room for percentage labels placed
-        # just beyond the right CI cap.
-        x_max = max(x_max + 0.16 * span, 5.0)
-
-    x_limits = (x_min, x_max)
-
-    random_color = "#1f4e79"
-    expected_color = "#d97706"
-
-    figure, axes = plt.subplots(
-        1,
-        2,
-        figsize=(13.8, 6.8),
-        sharey=False,
-    )
-
-    draw_panel(
-        ax=axes[0],
-        data=random_data,
-        title="(a) Proposed vs Random",
-        show_y_labels=True,
-        alpha=alpha,
-        panel_color=random_color,
-        x_limits=x_limits,
-    )
-
-    draw_panel(
-        ax=axes[1],
-        data=expected_data,
-        title="(b) Proposed vs Expected-demand",
-        show_y_labels=False,
-        alpha=alpha,
-        panel_color=expected_color,
-        x_limits=x_limits,
-    )
-
-    figure.suptitle(
-        "Operational effects of gap-and-vulnerability-weighted "
-        "vehicle prepositioning",
-        fontsize=14.5,
-        fontweight="semibold",
-        y=0.975,
-    )
-
-    legend_handles = [
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="none",
-            markerfacecolor="0.20",
-            markeredgecolor="0.20",
-            markersize=7,
-            label="Holm-adjusted p < 0.05",
-        ),
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="none",
-            markerfacecolor="white",
-            markeredgecolor="0.20",
-            markeredgewidth=1.4,
-            markersize=7,
-            label="Not significant after Holm correction",
-        ),
-        Line2D(
-            [0, 1],
-            [0, 0],
-            color="0.35",
-            linewidth=1.6,
-            label="Paired bootstrap 95% CI",
-        ),
-    ]
-
-    figure.legend(
-        handles=legend_handles,
-        loc="upper center",
-        bbox_to_anchor=(0.5, 0.915),
-        ncol=3,
-        frameon=False,
-        fontsize=9,
-        handlelength=2.0,
-        columnspacing=1.8,
-    )
-
-    figure.subplots_adjust(
-        left=0.225,
-        right=0.975,
-        bottom=0.115,
-        top=0.82,
-        wspace=0.14,
-    )
-
-    output_base.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    figure.savefig(
-        output_base.with_suffix(".png"),
-        dpi=dpi,
-        bbox_inches="tight",
-        facecolor="white",
-    )
-
-    figure.savefig(
-        output_base.with_suffix(".pdf"),
-        bbox_inches="tight",
-        facecolor="white",
-    )
-
+def plot_figure(comparison_data, output_base, dpi, alpha):
+    figure, axes = plt.subplots(2, 2, figsize=(13, 8),
+                                gridspec_kw={"height_ratios": [2, 5]})
+    comparisons = ["Proposed vs Random", "Proposed vs Expected-demand"]
+    colors = ["#245a81", "#d87500"]
+    for r, unit in enumerate(["percentage_points", "percent"]):
+        subset = comparison_data.loc[comparison_data.effect_unit.eq(unit)]
+        vals = subset[["mean_effect", "ci_lower", "ci_upper"]].to_numpy().ravel()
+        vals = vals[np.isfinite(vals)]
+        lo, hi = min(0., vals.min()), max(0., vals.max())
+        span = max(hi-lo, 2.)
+        limits = (lo-.12*span, hi+.32*span)
+        for c, comparison in enumerate(comparisons):
+            data = subset.loc[subset.comparison.eq(comparison)]
+            draw_panel(axes[r,c], data, comparison if r == 0 else "",
+                       True, alpha, colors[c], limits)
+    legend = [Line2D([], [], marker="o", color="0.25", linestyle="none",
+                     label="Holm-adjusted p < 0.05"),
+              Line2D([], [], marker="o", markerfacecolor="white", color="0.25",
+                     linestyle="none", label="Not significant after Holm correction"),
+              Line2D([], [], color="0.3", label="Paired bootstrap 95% CI")]
+    figure.suptitle("Effects of gap–vulnerability-weighted vehicle prepositioning", fontweight="bold")
+    figure.legend(handles=legend, loc="upper center", bbox_to_anchor=(.5,.95), ncol=3, frameon=False)
+    figure.tight_layout(rect=(0,0,1,.89), h_pad=2.5)
+    for ext in ["png", "pdf", "svg"]:
+        figure.savefig(output_base.with_suffix("."+ext), dpi=dpi, bbox_inches="tight")
     plt.close(figure)
 
 
@@ -1201,18 +1017,12 @@ def main() -> None:
 
     args = parse_args()
 
-    config = load_config(
-        args.config
-    )
-
-    # --------------------------------------------------------
-    # Input
-    # --------------------------------------------------------
-
-    metrics_dir = path_from_config(
-        config,
-        "metrics_dir",
-    )
+    if args.scenario_metrics:
+        metrics_dir = None
+    else:
+        from config import load_config, path_from_config
+        config = load_config(args.config)
+        metrics_dir = path_from_config(config, "metrics_dir")
 
     scenario_path = (
         Path(
@@ -1473,9 +1283,9 @@ def main() -> None:
         "n_paired_scenarios",
         "proposed_mean",
         "baseline_mean",
-        "favorable_change_pct",
-        "ci95_lower_pct",
-        "ci95_upper_pct",
+        "mean_effect",
+        "ci_lower",
+        "ci_upper",
         "p_value",
         "p_value_holm",
         "significant_after_holm",

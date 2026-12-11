@@ -457,3 +457,10 @@ Table_5_5_2_computational_performance.tex
 Table_5_5_2_computational_performance_audit.csv
 ```
 
+### 5.verify transit travel times
+```powershell
+python .\scripts\verify_transit_travel_times.py `
+  --config .\configs\base.yaml `
+  --scenario-id 0 `
+  --limit 40
+```

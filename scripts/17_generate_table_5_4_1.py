@@ -515,14 +515,14 @@ def main() -> None:
     parser.add_argument(
         "--benchmark-dir",
         default=(
-            "outputs/benchmarks_competitive"
+            "outputs/benchmarks"
         ),
     )
 
     parser.add_argument(
         "--alns-dir",
         default=(
-            "outputs/alns_competitive"
+            "outputs/alns"
         ),
     )
 

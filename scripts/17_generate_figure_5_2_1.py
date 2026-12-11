@@ -15,6 +15,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import TwoSlopeNorm
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 from pyproj import Transformer
@@ -192,6 +193,7 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    parser.add_argument("--landmarks", default=None, help="Optional CSV: name,lon,lat (EPSG:4326).")
     return parser.parse_args()
 
 def resolve(project_root: Path, value: str | Path | None) -> Path | None:
@@ -1447,6 +1449,251 @@ def plot_map(
     save_figure(figure, output_base, dpi)
 
 
+
+# Revised publication aggregation and cartography.
+def _aggregate_times(frame, keys, value, prefix):
+    per = frame.groupby(keys + ["scenario_id"], dropna=False)[value].agg(
+        mean="mean", median="median", p90=quantile_90).reset_index()
+    out = per.groupby(keys, dropna=False)[["mean", "median", "p90"]].mean().reset_index()
+    out = out.rename(columns={k: f"{k}_{prefix}_sec" for k in ["mean", "median", "p90"]})
+    n = per.groupby(keys, dropna=False)["mean"].count().rename("n_valid_scenarios").reset_index()
+    return out.merge(n, on=keys)
+
+
+def summarize_by_taz(request_level):
+    keys = ["method", "method_label", "_zone_key"]
+    counts = request_level.groupby(keys, dropna=False).agg(
+        n_requests=("request_id", "size"), n_scenarios=("scenario_id", "nunique"),
+        n_with_road_time=("matrix_covered", "sum")).reset_index()
+    summary = counts.merge(_aggregate_times(request_level, keys,
+        "nearest_vehicle_time_sec", "nearest_vehicle_time"), on=keys)
+    summary["coverage_rate"] = summary.n_with_road_time / summary.n_requests
+    for k in ["mean", "median", "p90"]:
+        summary[f"{k}_nearest_vehicle_time_min"] = summary[f"{k}_nearest_vehicle_time_sec"] / 60
+    wide = request_level.pivot(index=["scenario_id", "request_id", "_zone_key"],
+                               columns="method", values="nearest_vehicle_time_sec").reset_index()
+    paired = wide.dropna(subset=["proposed", "demand_only"]).copy()
+    paired["delta"] = paired.proposed - paired.demand_only
+    diff = _aggregate_times(paired, ["_zone_key"], "delta", "proposed_minus_expected")
+    diff = diff.merge(paired.groupby("_zone_key").size().rename("n_paired_requests"), on="_zone_key")
+    total = wide.groupby("_zone_key").size().rename("n_requests").reset_index()
+    diff = total.merge(diff, on="_zone_key", how="left")
+    for k in ["mean", "median", "p90"]:
+        diff[f"{k}_proposed_minus_expected_min"] = diff[f"{k}_proposed_minus_expected_sec"] / 60
+    summary["aggregation_method"] = "equal_scenario_mean"
+    diff["aggregation_method"] = "equal_scenario_mean_of_paired_differences"
+    return summary, diff
+
+
+def overall_summary(request_level):
+    keys = ["method", "method_label"]
+    counts = request_level.groupby(keys).agg(scenarios=("scenario_id", "nunique"),
+        requests=("request_id", "size"), requests_with_road_time=("matrix_covered", "sum")).reset_index()
+    out = counts.merge(_aggregate_times(request_level, keys,
+        "nearest_vehicle_time_sec", "nearest_vehicle_time"), on=keys)
+    out["coverage_rate"] = out.requests_with_road_time / out.requests
+    for k in ["mean", "median", "p90"]:
+        out[f"{k}_nearest_vehicle_time_min"] = out[f"{k}_nearest_vehicle_time_sec"] / 60
+    out["aggregation_method"] = "equal_scenario_mean"
+    return out
+
+
+def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_points,
+             minimum_zone_requests, output_base, dpi, landmarks=None,
+             method_summary=None):
+    plt.rcParams.update({"font.size": 12, "hatch.linewidth": 0.6})
+    labels = {"random": "Random", "demand_only": "Expected-demand", "proposed": "Proposed"}
+    gap = zones.loc[zones._zone_key.astype(str).isin(gap_zone_keys)]
+    if roads is not None:
+        roads = roads.loc[roads.intersects(zones.union_all() if hasattr(zones, "union_all") else zones.unary_union)]
+        column = first_existing(roads.columns, ["highway", "fclass", "road_class"])
+        if column:
+            major = roads[column].astype(str).str.lower().str.contains(
+                "motorway|trunk|primary|secondary", regex=True)
+            if major.any(): roads = roads.loc[major]
+            else: warnings.warn("No recognized major-road classes; displaying supplied road layer.")
+        else: warnings.warn("No road-class field; displaying supplied road layer.")
+    # Select named TAZs relevant to the spatial discussion; no result values change.
+    # Directional sectors are defined using representative-point coordinate terciles.
+    location_labels = []
+    label_audit = []
+    if "NameEN" in zones.columns:
+        named = zones[["_zone_key", "NameEN", "geometry"]].copy()
+        named["NameEN"] = named["NameEN"].fillna("").astype(str).str.strip()
+        named = named.loc[~named.NameEN.str.lower().isin(["", "nan", "none", "null"])]
+        named = named.loc[named.geometry.notna() & ~named.geometry.is_empty]
+        if not named.empty:
+            # Keep each TAZ separate: a label must refer to the TAZ whose result is selected.
+            ref = paired_summary[["_zone_key", "n_requests", "n_paired_requests",
+                                  "mean_proposed_minus_expected_min"]]
+            named = named.merge(ref, on="_zone_key", how="left", validate="one_to_one")
+            points = named.geometry.representative_point()
+            named["_x"], named["_y"] = points.x, points.y
+            named["_point"] = points
+            named["_delta"] = named.mean_proposed_minus_expected_min
+            named["_n"] = named.n_requests.fillna(0)
+            named["_paired"] = named.n_paired_requests.fillna(0)
+            named["_gap"] = named._zone_key.astype(str).isin(gap_zone_keys)
+            xmin, ymin, xmax, ymax = zones.total_bounds
+            width, height = max(xmax-xmin, 1), max(ymax-ymin, 1)
+            named["_central_distance"] = ((named._x-(xmin+xmax)/2)/width)**2 + ((named._y-(ymin+ymax)/2)/height)**2
+            south, north = named._y.quantile([1/3, 2/3])
+            west, east = named._x.quantile([1/3, 2/3])
+            reliable = (named._n.ge(minimum_zone_requests) & named._paired.eq(named._n)
+                        & named._delta.notna())
+            used_names = set()
+            def choose(mask, role, sort_by, ascending=True):
+                available = named.loc[mask & ~named.NameEN.isin(used_names)]
+                if available.empty:
+                    warnings.warn(f"No eligible named TAZ for {role}; label omitted.")
+                    return
+                row = available.sort_values([sort_by, "_zone_key"],
+                                            ascending=[ascending, True]).iloc[0]
+                used_names.add(row.NameEN)
+                point = row["_point"]
+                location_labels.append((row.NameEN, point))
+                label_audit.append({"role": role, "_zone_key": row._zone_key,
+                    "NameEN": row.NameEN, "label_x": point.x, "label_y": point.y,
+                    "n_requests": row._n, "n_paired_requests": row._paired,
+                    "proposed_minus_expected_min": row._delta,
+                    "service_gap": bool(row._gap)})
+            choose(reliable & named._gap & named._y.le(south) & named._delta.lt(0),
+                   "southern_gap_time_reduction", "_delta")
+            choose(reliable & named._y.ge(north) & named._x.ge(east) & named._delta.gt(0),
+                   "northeastern_time_increase", "_delta", ascending=False)
+            choose(reliable & named._gap & named._y.ge(north),
+                   "northern_service_gap", "_central_distance")
+            choose(named._n.ge(minimum_zone_requests) & named._y.between(south, north),
+                   "central_reference", "_central_distance")
+            choose(named._n.eq(0) & named._x.le(west),
+                   "western_no_evaluated_requests", "_central_distance")
+    else:
+        warnings.warn("TAZ layer has no NameEN field; English district labels omitted. "
+                      "Check paths.zones and its matching DBF.")
+    pd.DataFrame(label_audit, columns=["role", "_zone_key", "NameEN", "label_x", "label_y",
+        "n_requests", "n_paired_requests", "proposed_minus_expected_min", "service_gap"]).to_csv(
+            output_base.with_name(output_base.name + "_location_labels.csv"), index=False)
+    frames = [zones.merge(zone_summary.loc[zone_summary.method.eq(m)], on="_zone_key", how="left")
+              for m in labels]
+    frames.append(zones.merge(paired_summary, on="_zone_key", how="left"))
+    values = zone_summary.mean_nearest_vehicle_time_min.dropna()
+    vmax = max(float(values.max()) if len(values) else 1., .1)
+    d = paired_summary.mean_proposed_minus_expected_min.dropna()
+    limit = max(float(d.abs().max()) if len(d) else .1, .1)
+    titles = ["(a) Random", "(b) Expected-demand", "(c) Proposed", "(d) Proposed − Expected-demand"]
+    def panel(fig, ax, i):
+        frame = frames[i]
+        col = "mean_nearest_vehicle_time_min" if i < 3 else "mean_proposed_minus_expected_min"
+        n = frame.n_requests.fillna(0)
+        valid_n = frame["n_with_road_time" if i < 3 else "n_paired_requests"].fillna(0)
+        has = frame[col].notna()
+        zones.plot(ax=ax, color="#eeeeee", edgecolor="none", zorder=0)
+        if has.any():
+            frame.loc[has].plot(ax=ax, column=col,
+                cmap="viridis" if i < 3 else "coolwarm",
+                norm=matplotlib.colors.Normalize(0, vmax) if i < 3 else TwoSlopeNorm(0, -limit, limit),
+                linewidth=0, zorder=1)
+        no_requests = frame.loc[n.eq(0)]
+        if not no_requests.empty:
+            no_requests.plot(ax=ax, facecolor="#fff2cc", edgecolor="#b89b58",
+                             hatch="||", linewidth=0, zorder=2)
+        failed = frame.loc[n.gt(0) & ~has]
+        if not failed.empty: failed.plot(ax=ax, color="#aaa", hatch="xx", edgecolor="#666", linewidth=0, zorder=2)
+        low = frame.loc[has & n.gt(0) & n.lt(minimum_zone_requests)]
+        if not low.empty: low.plot(ax=ax, facecolor="none", edgecolor="#555", hatch="...", linewidth=0, zorder=4)
+        partial = frame.loc[has & valid_n.lt(n)]
+        if not partial.empty: partial.boundary.plot(ax=ax, color="#c06000", linestyle=":", linewidth=1.3, zorder=6)
+        if roads is not None and not roads.empty:
+            roads.plot(ax=ax, color="#666666", linewidth=.65, alpha=.7, zorder=3)
+        zones.boundary.plot(ax=ax, color="#777", linewidth=.4, zorder=5)
+        if not gap.empty:
+            gap.plot(ax=ax, facecolor="none", edgecolor="#222", hatch="//", linewidth=0, zorder=7)
+            gap.boundary.plot(ax=ax, color="#222", linestyle="--", linewidth=1., zorder=8)
+        pts = vehicle_points.get(list(labels)[i]) if i < 3 else None
+        if pts is not None and not pts.empty:
+            pts.plot(ax=ax, marker="^", color="#e00065", edgecolor="white", linewidth=.8, markersize=85, zorder=10)
+        if landmarks is not None:
+            for _, row in landmarks.iterrows():
+                ax.plot(row.geometry.x, row.geometry.y, marker="*", color="black", markersize=9, zorder=11)
+                ax.annotate(str(row["name"]), (row.geometry.x, row.geometry.y), xytext=(5,5),
+                    textcoords="offset points", fontsize=11, zorder=12,
+                    bbox={"facecolor":"white", "alpha":.85, "edgecolor":"none", "pad":1})
+        xmin,ymin,xmax,ymax = zones.total_bounds
+        ax.set_xlim(xmin-(xmax-xmin)*.03, xmax+(xmax-xmin)*.03)
+        ax.set_ylim(ymin-(ymax-ymin)*.03, ymax+(ymax-ymin)*.03)
+        ax.set_aspect("equal"); ax.set_axis_off(); ax.set_title(titles[i], fontsize=17, loc="left", pad=12)
+        sm = matplotlib.cm.ScalarMappable(norm=matplotlib.colors.Normalize(0,vmax) if i<3 else TwoSlopeNorm(0,-limit,limit),
+                                          cmap="viridis" if i<3 else "coolwarm")
+        cb=fig.colorbar(sm, ax=ax, shrink=.73, fraction=.045, pad=.025)
+        cb.ax.tick_params(labelsize=12)
+        cb.set_label("Mean vehicle-to-origin time (min)" if i<3 else "Time difference (min); negative = shorter", fontsize=12)
+        # Position labels inside the map axes, leaving the colorbar unobstructed.
+        # The leader line anchors the name to a point inside the named district.
+        import textwrap
+        placed = []
+        for name, point in location_labels:
+            px = (point.x - ax.get_xlim()[0]) / (ax.get_xlim()[1] - ax.get_xlim()[0])
+            py = (point.y - ax.get_ylim()[0]) / (ax.get_ylim()[1] - ax.get_ylim()[0])
+            tx, ty = min(max(px, .18), .78), min(max(py + .025, .08), .92)
+            if any(abs(tx-x) < .24 and abs(ty-y) < .085 for x, y in placed):
+                ty = max(.08, ty - .10)
+            placed.append((tx, ty))
+            text = textwrap.fill(name, width=22, break_long_words=True)
+            ax.annotate(text, xy=(point.x, point.y), xycoords="data",
+                        xytext=(tx, ty), textcoords="axes fraction",
+                        ha="center", va="center", fontsize=9, zorder=13,
+                        annotation_clip=True, clip_on=True,
+                        arrowprops={"arrowstyle": "-", "color": "#555555",
+                                    "linewidth": .5},
+                        bbox={"facecolor": "white", "alpha": .85,
+                              "edgecolor": "none", "pad": 1})
+
+        handles=[Patch(facecolor="none", edgecolor="#222", hatch="//", label="Service-gap area"),
+                 Line2D([],[],color="#222",linestyle="--",label="Service-gap TAZ boundary"),
+                 Line2D([],[],color="#777",linewidth=.5,label="Other TAZ boundary"),
+                 Patch(facecolor="#fff2cc",edgecolor="#b89b58",hatch="||",label="No evaluated requests"),
+                 Patch(facecolor="#aaa",edgecolor="#666",hatch="xx",label="No valid road time" if i<3 else "No valid paired road time"),
+                 Patch(facecolor="white",edgecolor="#555",hatch="...",label=f"Low sample: 1–{minimum_zone_requests-1} requests"),
+                 Line2D([],[],color="#c06000",linestyle=":",label="Partial road-time coverage")]
+        if roads is not None: handles.append(Line2D([],[],color="#666",label="Reference roads"))
+        if pts is not None:
+            handles.append(Line2D([],[],marker="^",color="none",markerfacecolor="#e00065",
+                markeredgecolor="white",markersize=10,label="Initial vehicle locations"))
+        ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5,-.025), ncol=2,
+                  fontsize=10.5, frameon=False, handlelength=2.3)
+    for i, suffix in enumerate(["a_random", "b_expected_demand", "c_proposed", "d_difference"]):
+        fig, ax=plt.subplots(figsize=(10,11))
+        panel(fig,ax,i);fig.subplots_adjust(bottom=.23, top=.94)
+        save_figure(fig,output_base.with_name(output_base.name+"_"+suffix),dpi)
+    fig,axes=plt.subplots(2,2,figsize=(20,24))
+    for i,ax in enumerate(axes.ravel()): panel(fig,ax,i)
+    fig.subplots_adjust(hspace=.55,wspace=.3,bottom=.15,top=.95)
+    save_figure(fig,output_base,dpi)
+    for i, frame in enumerate(frames):
+        n = frame.n_requests.fillna(0)
+        nvalid = frame["n_with_road_time" if i < 3 else "n_paired_requests"].fillna(0)
+        frame["map_state"] = np.select([n.eq(0), nvalid.eq(0), nvalid.lt(n)],
+            ["no_evaluated_requests", "no_valid_road_time", "partial_road_time_coverage"], default="valid")
+        frame.drop(columns="geometry").to_csv(output_base.with_name(output_base.name+f"_panel_{i+1}_audit.csv"),index=False)
+    output_base.with_name("Map2_caption.txt").write_text(
+        "Map 2. Spatial effects of vehicle prepositioning. Panels show equal-scenario means of "
+        "road travel times from initial vehicles to request origins; (d) uses matched-request "
+        "Proposed minus Expected-demand differences within each scenario, then equal scenario averaging. "
+        "Negative differences indicate shorter times. Pale beige vertical hatching denotes no evaluated requests; crosshatching "
+        "denotes requests without valid road times. Partial coverage is marked separately. "
+        "Service-gap areas use diagonal hatching and dashed boundaries; dots indicate low request counts. "
+        "Panels (a-c) show vehicle-to-origin times, not accessibility rates. In panel (d), zero indicates equal times under the two strategies; negative values indicate shorter times under Proposed. Colored zero values are valid observations, not missing data. Vehicle triangles show positions from "
+        "the strategy-level prepositioning file; choropleths summarize all evaluated scenarios. "
+        "Vehicle-to-origin time is a spatial proximity indicator, not realized pickup delay. "
+        "Roads and district names are geographic references, not reconstructed DRT routes. "
+        "Selected district names come directly from the TAZ layer NameEN field; label anchors lie "
+        "within the named TAZs. Labels identify southern gap-area time reductions, northeastern time "
+        "increases, a northern gap area, a central reference and a western unevaluated area, where eligible. "
+        "Directional sectors use coordinate terciles; directional-effect labels require at least the "
+        "minimum request count and complete paired time coverage. These are descriptive examples, "
+        "not tests of local statistical significance. The same names and positions are used across all four panels.", encoding="utf-8")
+
+
 def main() -> None:
     args = parse_args()
     required_methods = set(METHOD_LABELS)
@@ -1477,9 +1724,16 @@ def main() -> None:
 
     zones, _, metric_crs = load_zones(project_root, config)
 
-    # Do not load or draw the road layer. Valhalla is still used above for the
-    # request-origin-to-vehicle road-time calculation.
-    roads = None
+    roads = load_roads(project_root, config, metric_crs)
+    if roads is None and not args.landmarks:
+        warnings.warn("No reference road layer was loaded from paths.roads and no landmarks were supplied; map will omit geographic reference features.")
+    landmarks = None
+    if args.landmarks:
+        lm = pd.read_csv(resolve(project_root, args.landmarks))
+        if not {"name", "lon", "lat"}.issubset(lm.columns):
+            raise ValueError("Landmarks CSV requires name,lon,lat.")
+        landmarks = gpd.GeoDataFrame(lm, geometry=gpd.points_from_xy(lm.lon, lm.lat),
+                                     crs="EPSG:4326").to_crs(metric_crs)
 
     gap_zone_keys = load_gap_zone_keys(project_root, config)
 
@@ -1504,6 +1758,7 @@ def main() -> None:
             raise RuntimeError(message)
         warnings.warn(message)
 
+    request_level.to_csv(output_dir / "Map2_request_times.csv", index=False)
     zone_summary, paired_summary = summarize_by_taz(request_level)
     method_summary = overall_summary(request_level)
 
@@ -1549,6 +1804,11 @@ def main() -> None:
             for method in METHOD_LABELS
         }
 
+    if args.show_vehicle_points:
+        for method, point_frame in points.items():
+            if point_frame is None or point_frame.empty:
+                warnings.warn(f"Initial vehicle locations missing for {method}; check paths.preposition_dir and vehicle_initial_positions files.")
+
     plot_map(
         zones=zones,
         roads=roads,
@@ -1559,6 +1819,8 @@ def main() -> None:
         minimum_zone_requests=args.minimum_zone_requests,
         output_base=output_base,
         dpi=args.dpi,
+        landmarks=landmarks,
+        method_summary=method_summary,
     )
 
     print()

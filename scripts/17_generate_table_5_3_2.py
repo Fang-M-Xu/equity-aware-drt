@@ -68,6 +68,32 @@ def main() -> None:
     frame["scenario_id"] = pd.to_numeric(frame["scenario_id"], errors="coerce")
     frame = frame.dropna(subset=["scenario_id"]).copy()
 
+    frame = frame.loc[frame.method.isin(METHOD_LABELS)].copy()
+    if frame.duplicated(["method", "scenario_id"]).any():
+        raise ValueError("Duplicate method/scenario rows; average seeds within scenarios first.")
+    sets = [set(frame.loc[frame.method.eq(m), "scenario_id"]) for m in METHOD_LABELS]
+    if not sets[0] or any(x != sets[0] for x in sets[1:]):
+        raise ValueError("All three routing configurations must have identical scenario sets.")
+    audit_rows = []
+    for metric, label in METRICS:
+        frame[metric] = pd.to_numeric(frame[metric], errors="raise")
+        pivot = frame.pivot(index="scenario_id", columns="method", values=metric)
+        if np.isinf(pivot.to_numpy()).any():
+            raise ValueError(f"Infinite values in {metric}")
+        valid = pivot.notna()
+        if not valid.eq(valid.iloc[:, 0], axis=0).all().all():
+            raise ValueError(f"Eligible scenarios differ between methods for {metric}")
+        for method in METHOD_LABELS:
+            audit_rows.append({"method": method, "metric": metric,
+                               "mean": pivot[method].mean(),
+                               "n_valid_scenarios": int(valid[method].sum()),
+                               "aggregation_method": "equal_scenario_mean"})
+    pd.DataFrame(audit_rows).to_csv(output_dir / "Table_4_Panel_B_mean_and_valid_counts.csv", index=False)
+    (output_dir / "Table_4_Panel_B_note.txt").write_text(
+        "Panel B: Efficiency-only / Gap-only / Proposed-full ALNS routing objectives. "
+        "Distinct from Figure 3 prepositioning comparisons. Equal scenario means; "
+        "service rates on a 0–1 scale. Missing gap rates are excluded, not set to zero. "
+        "Descriptive comparisons only; no statistical significance is claimed.", encoding="utf-8")
     rows = []
     for method, label in METHOD_LABELS.items():
         subset = frame.loc[frame["method"].eq(method)].copy()
@@ -77,6 +103,7 @@ def main() -> None:
         row = {
             "Configuration": label,
             "N scenarios": int(subset["scenario_id"].nunique()),
+            "N gap-origin scenarios": int(subset["gap_service_rate"].notna().sum()),
         }
         for metric, display_name in METRICS:
             values = pd.to_numeric(subset[metric], errors="coerce").dropna()
@@ -92,6 +119,7 @@ def main() -> None:
             "Jain index",
             "Theil index",
             "N scenarios",
+            "N gap-origin scenarios",
         ]
     ]
 

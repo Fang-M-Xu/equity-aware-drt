@@ -76,6 +76,8 @@ def safe_rate(numerator: float, denominator: int) -> float:
 
 def validate(frame: pd.DataFrame) -> None:
     required = {
+        "scenario_id",
+        "request_id",
         "walk_within_threshold",
         "transit_within_threshold",
         "drt_access_probability",
@@ -101,13 +103,11 @@ def build_row(
     eligible = frame.loc[eligible_mask].copy()
     n_eligible = int(len(eligible))
 
-    conversion_rate = safe_rate(
-        pd.to_numeric(
-            eligible["drt_access_probability"],
-            errors="coerce",
-        ).fillna(0.0).sum(),
-        n_eligible,
-    )
+    probabilities = pd.to_numeric(eligible["drt_access_probability"], errors="coerce")
+    if probabilities.isna().any() or not probabilities.between(0, 1).all():
+        raise ValueError("DRT access probabilities must be valid values in [0, 1].")
+    scenario_conversion = probabilities.groupby(eligible["scenario_id"]).mean()
+    conversion_rate = float(scenario_conversion.mean())
 
     saving_values = pd.to_numeric(
         eligible[saving_column],
@@ -115,7 +115,10 @@ def build_row(
     )
     paired_mask = np.isfinite(saving_values)
 
-    mean_saving_sec = finite_mean(saving_values.loc[paired_mask])
+    scenario_savings = saving_values.loc[paired_mask].groupby(
+        eligible.loc[paired_mask, "scenario_id"]
+    ).mean()
+    mean_saving_sec = finite_mean(scenario_savings)
     mean_saving_min = (
         mean_saving_sec / 60.0
         if np.isfinite(mean_saving_sec)
@@ -126,6 +129,9 @@ def build_row(
         "Population": population,
         "Benchmark disadvantage": disadvantage,
         "Eligible requests": n_eligible,
+        "Valid conversion scenarios": len(scenario_conversion),
+        "Valid time-saving scenarios": len(scenario_savings),
+        "Aggregation method": "equal_scenario_mean",
         "DRT conversion rate": conversion_rate,
         "Mean paired DRT time saving (min)": mean_saving_min,
         "Paired time observations": int(paired_mask.sum()),
@@ -147,6 +153,10 @@ def main() -> None:
 
     frame = pd.read_csv(input_path)
     validate(frame)
+    if frame[["scenario_id", "request_id"]].isna().any().any():
+        raise ValueError("Missing scenario or request identifiers.")
+    if frame.duplicated(["scenario_id", "request_id"]).any():
+        raise ValueError("Expected one consensus row per scenario and request.")
 
     frame = frame.copy()
     frame["walk_within_threshold"] = to_bool(

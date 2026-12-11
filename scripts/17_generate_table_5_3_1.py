@@ -13,7 +13,7 @@ if str(SRC) not in sys.path:
 
 RUNNER_VERSION = "3.0-simplified-output"
 
-from config import load_config, path_from_config
+
 
 
 METHOD_LABELS = {
@@ -36,7 +36,7 @@ def main() -> None:
 
     parser.add_argument(
         "--config",
-        default="configs/base_competitive.yaml",
+        default="configs/base.yaml",
     )
 
     parser.add_argument(
@@ -44,23 +44,19 @@ def main() -> None:
         default="outputs/paper_results/chapter5_routing",
     )
 
+    parser.add_argument("--scenario-metrics", default=None)
     args = parser.parse_args()
 
     # ========================================================
     # 1. Load configuration
     # ========================================================
 
-    config = load_config(args.config)
-
-    metrics_dir = path_from_config(
-        config,
-        "metrics_dir",
-    )
-
-    metrics_path = (
-        metrics_dir
-        / "scenario_level_metrics.csv"
-    )
+    if args.scenario_metrics:
+        metrics_path = Path(args.scenario_metrics)
+    else:
+        from config import load_config, path_from_config
+        config = load_config(args.config)
+        metrics_path = path_from_config(config, "metrics_dir") / "scenario_level_metrics.csv"
 
     if not metrics_path.exists():
         raise FileNotFoundError(
@@ -114,6 +110,8 @@ def main() -> None:
             "was found in scenario_level_metrics.csv."
         )
 
+    if frame.duplicated(["method", "scenario_id"]).any():
+        raise ValueError("Duplicate method/scenario rows; average seeds within scenarios first.")
     frame["Method"] = (
         frame["method"]
         .map(METHOD_LABELS)
@@ -159,6 +157,8 @@ def main() -> None:
             "Greedy and ALNS have no common scenarios."
         )
 
+    if greedy_scenarios != alns_scenarios:
+        raise ValueError("Greedy and ALNS must have identical scenario sets.")
     # Use exactly the common realized scenarios
     frame = frame[
         frame["scenario_id"].isin(
@@ -363,6 +363,11 @@ def main() -> None:
         / "Table_5_3_1_greedy_vs_alns_routing_performance.csv"
     )
 
+    audit = frame.groupby("Method")[required_columns[2:]].agg(["mean", "count"])
+    audit.to_csv(output_dir / "Table_4_Panel_A_mean_and_valid_counts.csv")
+    (output_dir / "Table_4_Panel_A_note.txt").write_text(
+        "Panel A: Greedy vs ALNS (proposed_full). Equal scenario means. "
+        "Service rates use a 0–1 scale; valid counts are supplied separately.", encoding="utf-8")
     table.to_csv(
         output_path,
         index=False,

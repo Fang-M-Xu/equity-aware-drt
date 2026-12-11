@@ -44,7 +44,7 @@ def main() -> None:
 
     parser.add_argument(
         "--config",
-        default="configs/base_competitive.yaml",
+        default="configs/base.yaml",
     )
 
     parser.add_argument(
