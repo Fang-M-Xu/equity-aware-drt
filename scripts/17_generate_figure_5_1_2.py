@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from pyproj import datadir
+
+datadir.set_data_dir(
+    str(Path(sys.prefix) / "Library" / "share" / "proj")
+)
+
 import argparse
 
 import geopandas as gpd
@@ -19,6 +27,38 @@ RUNNER_VERSION = "3.0-simplified-output"
 
 from config import load_config, path_from_config
 
+
+
+# Publication typography: sizes refer to the final manuscript width in inches.
+# Set this to the actual inserted width; use 3.4 for an individual half-page panel.
+PUBLICATION_WIDTH_IN = 3.4
+SUBPLOT_TITLE_SIZE = 8.5  # Subplot title size at final publication width (pt).
+
+def _publication_typography(fig):
+    """Normalize text at export, including legends and colorbar tick labels."""
+    from matplotlib.text import Text
+    import textwrap
+    scale = fig.get_figwidth() / PUBLICATION_WIDTH_IN
+    for item in fig.findobj(match=Text):
+        if item.get_text().strip():
+            item.set_fontfamily("DejaVu Sans")
+            item.set_fontsize(9.0 * scale)
+    for ax in fig.axes:
+        for label in (ax.xaxis.label, ax.yaxis.label):
+            label.set_fontsize(9.0 * scale)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(SUBPLOT_TITLE_SIZE * scale)
+            title.set_fontweight("semibold")
+            if title.get_text():
+                width = max(24, int(PUBLICATION_WIDTH_IN * ax.get_position().width * 11))
+                title.set_text("\n".join(textwrap.fill(line, width=width,
+                    break_long_words=False, break_on_hyphens=False)
+                    for line in title.get_text().splitlines()))
+    if fig._suptitle is not None:
+        fig._suptitle.set_fontsize(12.0 * scale)
+    # Keep vector-export text editable and raster exports sharp.
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42,
+                         "svg.fonttype": "none", "savefig.dpi": 600})
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -294,6 +334,7 @@ def main() -> None:
 
     ax_a.set_axis_off()
 
+    _publication_typography(fig_a)
     fig_a.tight_layout()
 
     observed_png = (
@@ -306,12 +347,14 @@ def main() -> None:
         / "Figure_5_1_2a_observed_demand.pdf"
     )
 
+    _publication_typography(fig_a)
     fig_a.savefig(
         observed_png,
         dpi=600,
         bbox_inches="tight",
     )
 
+    _publication_typography(fig_a)
     fig_a.savefig(
         observed_pdf,
         bbox_inches="tight",
@@ -370,6 +413,7 @@ def main() -> None:
 
     ax_b.set_axis_off()
 
+    _publication_typography(fig_b)
     fig_b.tight_layout()
 
     predicted_png = (
@@ -382,12 +426,14 @@ def main() -> None:
         / "Figure_5_1_2b_predicted_demand.pdf"
     )
 
+    _publication_typography(fig_b)
     fig_b.savefig(
         predicted_png,
         dpi=600,
         bbox_inches="tight",
     )
 
+    _publication_typography(fig_b)
     fig_b.savefig(
         predicted_pdf,
         bbox_inches="tight",

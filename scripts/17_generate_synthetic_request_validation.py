@@ -1281,10 +1281,16 @@ def main() -> None:
     # 9. Figure 5.1.3
     # ========================================================
 
+    # Figure font sizes (points): adjust these values together as needed.
+    TITLE_FONT_SIZE = 16
+    AXIS_LABEL_FONT_SIZE = 14
+    TICK_FONT_SIZE = 12
+    LEGEND_FONT_SIZE = 12
+
     fig, axes = plt.subplots(
         1,
         3,
-        figsize=(16.0, 5.4),
+        figsize=(16.0, 7.0),
     )
 
     width = 0.38
@@ -1335,12 +1341,12 @@ def main() -> None:
         ],
         rotation=45,
         ha="right",
-        fontsize=8,
+        fontsize=TICK_FONT_SIZE,
     )
 
     ax.legend(
         frameon=False,
-        fontsize=8,
+        fontsize=LEGEND_FONT_SIZE,
     )
 
     # --------------------------------------------------------
@@ -1389,7 +1395,7 @@ def main() -> None:
         ],
         rotation=40,
         ha="right",
-        fontsize=8,
+        fontsize=TICK_FONT_SIZE,
     )
 
     # --------------------------------------------------------
@@ -1438,7 +1444,7 @@ def main() -> None:
         ],
         rotation=30,
         ha="right",
-        fontsize=8,
+        fontsize=TICK_FONT_SIZE,
     )
 
     # ========================================================
@@ -1446,6 +1452,11 @@ def main() -> None:
     # ========================================================
 
     for ax in axes:
+        ax.title.set_fontsize(TITLE_FONT_SIZE)
+        ax.title.set_fontweight("bold")
+        ax.xaxis.label.set_fontsize(AXIS_LABEL_FONT_SIZE)
+        ax.yaxis.label.set_fontsize(AXIS_LABEL_FONT_SIZE)
+        ax.tick_params(axis="both", labelsize=TICK_FONT_SIZE)
 
         ax.spines[
             "top"

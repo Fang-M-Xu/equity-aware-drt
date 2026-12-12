@@ -592,10 +592,16 @@ def main() -> None:
     # 4. Plot 2 × 3 panels
     # ========================================================
 
+    # Figure font sizes (points).
+    TITLE_FONT_SIZE = 14
+    AXIS_LABEL_FONT_SIZE = 13
+    TICK_FONT_SIZE = 12
+    LEGEND_FONT_SIZE = 13
+
     fig, axes = plt.subplots(
         2,
         3,
-        figsize=(14.4, 8.2),
+        figsize=(14.4, 9.2),
         sharey=True,
     )
 
@@ -731,12 +737,13 @@ def main() -> None:
 
         ax.set_title(
             definition["title"],
-            fontsize=11,
+            fontsize=TITLE_FONT_SIZE,
+            fontweight="bold",
         )
 
         ax.set_xlabel(
             definition["xlabel"],
-            fontsize=9.5,
+            fontsize=AXIS_LABEL_FONT_SIZE,
         )
 
         ax.grid(
@@ -762,6 +769,8 @@ def main() -> None:
             .tolist()
         )
 
+        ax.tick_params(axis="both", labelsize=TICK_FONT_SIZE)
+
         ax.set_xticks(
             tested_values
         )
@@ -784,7 +793,7 @@ def main() -> None:
 
         ax.set_xticklabels(
             xtick_labels,
-            fontsize=8.5,
+            fontsize=TICK_FONT_SIZE,
         )
 
     # ========================================================
@@ -793,12 +802,12 @@ def main() -> None:
 
     axes[0].set_ylabel(
         "Service rate (%)",
-        fontsize=10,
+        fontsize=AXIS_LABEL_FONT_SIZE,
     )
 
     axes[3].set_ylabel(
         "Service rate (%)",
-        fontsize=10,
+        fontsize=AXIS_LABEL_FONT_SIZE,
     )
 
     # Use common scale, but do NOT force 0–100 if
@@ -863,6 +872,7 @@ def main() -> None:
         labels,
         loc="lower center",
         ncol=2,
+        fontsize=LEGEND_FONT_SIZE,
         frameon=False,
         bbox_to_anchor=(
             0.5,
@@ -871,9 +881,11 @@ def main() -> None:
     )
 
     fig.tight_layout(
+        h_pad=2.3,
+        w_pad=1.8,
         rect=[
             0,
-            0.055,
+            0.075,
             1,
             1,
         ]

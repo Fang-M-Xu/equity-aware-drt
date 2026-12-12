@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from pyproj import datadir
+
+datadir.set_data_dir(
+    str(Path(sys.prefix) / "Library" / "share" / "proj")
+)
+
 import argparse
 import json
 import textwrap
@@ -73,6 +81,37 @@ ZONE_NAME_CANDIDATES = [
 # ============================================================
 # Utilities
 # ============================================================
+
+
+# Publication typography: sizes refer to the final manuscript width in inches.
+# Set this to the actual inserted width; use 3.4 for an individual half-page panel.
+PUBLICATION_WIDTH_IN = 7.0
+
+def _publication_typography(fig):
+    """Normalize text at export, including legends and colorbar tick labels."""
+    from matplotlib.text import Text
+    import textwrap
+    scale = fig.get_figwidth() / PUBLICATION_WIDTH_IN
+    for item in fig.findobj(match=Text):
+        if item.get_text().strip():
+            item.set_fontfamily("DejaVu Sans")
+            item.set_fontsize(9.0 * scale)
+    for ax in fig.axes:
+        for label in (ax.xaxis.label, ax.yaxis.label):
+            label.set_fontsize(10.0 * scale)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(getattr(ax, "_publication_title_pt", 11.0) * scale)
+            title.set_fontweight("semibold")
+            if title.get_text():
+                width = max(24, int(PUBLICATION_WIDTH_IN * ax.get_position().width * 11))
+                title.set_text("\n".join(textwrap.fill(line, width=width,
+                    break_long_words=False, break_on_hyphens=False)
+                    for line in title.get_text().splitlines()))
+    if fig._suptitle is not None:
+        fig._suptitle.set_fontsize(12.0 * scale)
+    # Keep vector-export text editable and raster exports sharp.
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42,
+                         "svg.fonttype": "none", "savefig.dpi": 600})
 
 def normalize_zone_id(value: object) -> str:
     """Normalize numeric and string zone identifiers."""
@@ -401,8 +440,10 @@ def save_figure(
 ) -> None:
 
     if use_tight_layout:
+        _publication_typography(fig)
         fig.tight_layout()
 
+    _publication_typography(fig)
     fig.savefig(
         output,
         dpi=dpi,
@@ -410,6 +451,7 @@ def save_figure(
         facecolor=WHITE,
     )
 
+    _publication_typography(fig)
     fig.savefig(
         output.with_suffix(".svg"),
         bbox_inches="tight",
@@ -762,10 +804,11 @@ def fig_5_1_1a(
     )
 
     ax.set_title(
-        "Calibration across held-out origin zones",
+        "(a) Calibration across held-out origin zones",
         loc="left",
         pad=12,
     )
+    ax._publication_title_pt = 14
 
     clean_axes(
         ax,
@@ -969,7 +1012,7 @@ def fig_5_1_1b(
     )
 
     ax.set_title(
-        "Observed versus predicted demand "
+        "(b) Observed versus predicted demand "
         "in the 14 highest-demand zones",
         loc="left",
         pad=12,

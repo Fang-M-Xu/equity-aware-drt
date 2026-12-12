@@ -926,7 +926,7 @@ def draw_panel(
                 textcoords="offset points",
                 ha="left",
                 va="center",
-                fontsize=9,
+                fontsize=10.5,
                 color="0.15",
                 clip_on=False,
                 zorder=5,
@@ -937,7 +937,7 @@ def draw_panel(
     if show_y_labels:
         ax.set_yticklabels(
             data["metric_label"],
-            fontsize=10,
+            fontsize=12.5,
         )
     else:
         ax.set_yticklabels([])
@@ -946,8 +946,8 @@ def draw_panel(
     ax.set_xlim(x_limits)
 
     ax.set_xlabel(
-        "Service-rate difference (percentage points)" if data["effect_unit"].eq("percentage_points").all() else "Time reduction relative to baseline (%)",
-        fontsize=10,
+        "Service-rate difference (pp)" if data["effect_unit"].eq("percentage_points").all() else "Time reduction (%)",
+        fontsize=12.5,
     )
 
     ax.grid(
@@ -959,7 +959,7 @@ def draw_panel(
 
     ax.set_title(
         title,
-        fontsize=11.5,
+        fontsize=12.0,
         fontweight="semibold",
         pad=12,
     )
@@ -976,11 +976,12 @@ def draw_panel(
     )
     ax.tick_params(
         axis="x",
-        labelsize=9,
+        labelsize=12.5,
     )
 
 
 def plot_figure(comparison_data, output_base, dpi, alpha):
+    plt.rcParams.update({"font.size": 11.0, "font.family": "DejaVu Sans"})
     figure, axes = plt.subplots(2, 2, figsize=(13, 8),
                                 gridspec_kw={"height_ratios": [2, 5]})
     comparisons = ["Proposed vs Random", "Proposed vs Expected-demand"]
@@ -994,18 +995,35 @@ def plot_figure(comparison_data, output_base, dpi, alpha):
         limits = (lo-.12*span, hi+.32*span)
         for c, comparison in enumerate(comparisons):
             data = subset.loc[subset.comparison.eq(comparison)]
-            draw_panel(axes[r,c], data, comparison if r == 0 else "",
-                       True, alpha, colors[c], limits)
+            baseline = "Random" if c == 0 else "Expected-demand"
+            category = "Service rates" if r == 0 else "Travel times"
+            title = f"({chr(97 + r * 2 + c)}) {category}: Proposed vs {baseline}"
+            draw_panel(axes[r,c], data, title,
+                       c == 0, alpha, colors[c], limits)
+            if c == 1:
+                left_labels = subset.loc[subset.comparison.eq(comparisons[0]), "metric_label"].tolist()
+                if left_labels != data["metric_label"].tolist():
+                    raise ValueError("Shared Y labels require identical metric names and order.")
+            axes[r,c].xaxis.set_major_locator(matplotlib.ticker.MultipleLocator(5))
     legend = [Line2D([], [], marker="o", color="0.25", linestyle="none",
                      label="Holm-adjusted p < 0.05"),
               Line2D([], [], marker="o", markerfacecolor="white", color="0.25",
                      linestyle="none", label="Not significant after Holm correction"),
               Line2D([], [], color="0.3", label="Paired bootstrap 95% CI")]
-    figure.suptitle("Effects of gap–vulnerability-weighted vehicle prepositioning", fontweight="bold")
-    figure.legend(handles=legend, loc="upper center", bbox_to_anchor=(.5,.95), ncol=3, frameon=False)
-    figure.tight_layout(rect=(0,0,1,.89), h_pad=2.5)
+    #figure.suptitle("Effects of gap–vulnerability-weighted vehicle prepositioning", fontweight="semibold", fontsize=14.5)
+    figure.legend(handles=legend, loc="upper center", bbox_to_anchor=(.5,.95), bbox_transform=figure.transFigure,
+                  ncol=3, frameon=False, fontsize=12.5, columnspacing=1.5)
+    figure.tight_layout(rect=(0,0,1,.88), h_pad=3.0, w_pad=3.0)
+    # Fit all subtitles to one line at a common size.
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    ratio = min([1.0] + [ax.get_window_extent(renderer).width * .98 /
+                max(ax.title.get_window_extent(renderer).width, 1) for ax in axes.flat])
+    for ax in axes.flat:
+        ax.title.set_fontsize(ax.title.get_fontsize() * ratio)
+        ax.title.set_wrap(False)
     for ext in ["png", "pdf", "svg"]:
-        figure.savefig(output_base.with_suffix("."+ext), dpi=dpi, bbox_inches="tight")
+        figure.savefig(output_base.with_suffix("."+ext), dpi=dpi, bbox_inches=None)
     plt.close(figure)
 
 

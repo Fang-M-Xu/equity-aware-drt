@@ -109,6 +109,37 @@ COLUMN_ALIASES = {
 }
 
 
+
+# Publication typography: sizes refer to the final manuscript width in inches.
+# Set this to the actual inserted width; use 3.4 for an individual half-page panel.
+PUBLICATION_WIDTH_IN = 7.0
+
+def _publication_typography(fig):
+    """Normalize text at export, including legends and colorbar tick labels."""
+    from matplotlib.text import Text
+    import textwrap
+    scale = fig.get_figwidth() / PUBLICATION_WIDTH_IN
+    for item in fig.findobj(match=Text):
+        if item.get_text().strip():
+            item.set_fontfamily("DejaVu Sans")
+            item.set_fontsize(9.0 * scale)
+    for ax in fig.axes:
+        for label in (ax.xaxis.label, ax.yaxis.label):
+            label.set_fontsize(10.0 * scale)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(11.0 * scale)
+            title.set_fontweight("semibold")
+            if title.get_text():
+                width = max(24, int(PUBLICATION_WIDTH_IN * ax.get_position().width * 11))
+                title.set_text("\n".join(textwrap.fill(line, width=width,
+                    break_long_words=False, break_on_hyphens=False)
+                    for line in title.get_text().splitlines()))
+    if fig._suptitle is not None:
+        fig._suptitle.set_fontsize(12.0 * scale)
+    # Keep vector-export text editable and raster exports sharp.
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42,
+                         "svg.fonttype": "none", "savefig.dpi": 600})
+
 def canonical(value: object) -> str:
     if pd.isna(value):
         return ""
@@ -488,9 +519,13 @@ def plot_figure(
 
     # The explanatory note is provided in the paper caption rather than
     # inside the figure.
+    _publication_typography(fig)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
+    _publication_typography(fig)
     fig.savefig(output, dpi=dpi, bbox_inches="tight")
+    _publication_typography(fig)
     fig.savefig(output.with_suffix(".pdf"), bbox_inches="tight")
+    _publication_typography(fig)
     fig.savefig(output.with_suffix(".svg"), bbox_inches="tight")
     plt.close(fig)
 

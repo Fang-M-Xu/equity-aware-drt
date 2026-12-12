@@ -22,6 +22,14 @@ from config import load_config, path_from_config
 GREEDY_METHOD = "greedy_full"
 ALNS_METHOD = "proposed_full"
 
+# Figure font sizes (points).
+TITLE_FONT_SIZE = 12
+AXIS_LABEL_FONT_SIZE = 11
+TICK_FONT_SIZE = 10
+SCENARIO_FONT_SIZE = 9
+LEGEND_FONT_SIZE = 10
+NOTE_FONT_SIZE = 9.5
+
 
 def main() -> None:
 
@@ -267,12 +275,14 @@ def main() -> None:
 
     ax.set_title(
         "(a) Scenario-level paired service rates",
-        fontsize=11,
+        fontsize=TITLE_FONT_SIZE,
+        fontweight="bold",
     )
 
     ax.legend(
         frameon=False,
         ncol=2,
+        fontsize=LEGEND_FONT_SIZE,
         loc="best",
     )
 
@@ -334,7 +344,8 @@ def main() -> None:
 
     ax.set_title(
         "(b) Paired service-rate difference",
-        fontsize=11,
+        fontsize=TITLE_FONT_SIZE,
+        fontweight="bold",
     )
 
     ax.grid(
@@ -345,7 +356,7 @@ def main() -> None:
 
     ax.legend(
         frameon=False,
-        fontsize=9,
+        fontsize=LEGEND_FONT_SIZE,
     )
 
     ax.spines["top"].set_visible(False)
@@ -362,7 +373,7 @@ def main() -> None:
     ax.set_xticklabels(
         paired["scenario_id"].astype(str),
         rotation=0,
-        fontsize=8,
+        fontsize=SCENARIO_FONT_SIZE,
     )
 
     # ========================================================
@@ -379,8 +390,13 @@ def main() -> None:
             f"lower: {worse_count}."
         ),
         ha="center",
-        fontsize=8.5,
+        fontsize=NOTE_FONT_SIZE,
     )
+
+    for panel in axes:
+        panel.xaxis.label.set_fontsize(AXIS_LABEL_FONT_SIZE)
+        panel.yaxis.label.set_fontsize(AXIS_LABEL_FONT_SIZE)
+        panel.tick_params(axis="y", labelsize=TICK_FONT_SIZE)
 
     fig.tight_layout(
         rect=[

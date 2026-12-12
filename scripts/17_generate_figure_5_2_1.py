@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+from pyproj import datadir
+
+datadir.set_data_dir(
+    str(Path(sys.prefix) / "Library" / "share" / "proj")
+)
+
 import argparse
 import json
 import re
@@ -102,6 +110,37 @@ POINT_LAT_ALIASES = [
     "start_lat",
 ]
 
+
+
+# Publication typography: sizes refer to the final manuscript width in inches.
+# Set this to the actual inserted width; use 3.4 for an individual half-page panel.
+PUBLICATION_WIDTH_IN = 7.0
+
+def _publication_typography(fig):
+    """Normalize text at export, including legends and colorbar tick labels."""
+    from matplotlib.text import Text
+    import textwrap
+    scale = fig.get_figwidth() / PUBLICATION_WIDTH_IN
+    for item in fig.findobj(match=Text):
+        if item.get_text().strip():
+            item.set_fontfamily("DejaVu Sans")
+            item.set_fontsize(getattr(item, "_publication_font_pt", 9.0) * scale)
+    for ax in fig.axes:
+        for label in (ax.xaxis.label, ax.yaxis.label):
+            label.set_fontsize(10.0 * scale)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(11.0 * scale)
+            title.set_fontweight("semibold")
+            if title.get_text():
+                width = max(24, int(PUBLICATION_WIDTH_IN * ax.get_position().width * 11))
+                title.set_text("\n".join(textwrap.fill(line, width=width,
+                    break_long_words=False, break_on_hyphens=False)
+                    for line in title.get_text().splitlines()))
+    if fig._suptitle is not None:
+        fig._suptitle.set_fontsize(12.0 * scale)
+    # Keep vector-export text editable and raster exports sharp.
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42,
+                         "svg.fonttype": "none", "savefig.dpi": 600})
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -1212,6 +1251,7 @@ def save_figure(figure: plt.Figure, output_base: Path, dpi: int) -> None:
     """Save only publication-ready PNG and PDF files."""
     output_base.parent.mkdir(parents=True, exist_ok=True)
 
+    _publication_typography(figure)
     figure.savefig(
         output_base.with_suffix(".png"),
         dpi=dpi,
@@ -1219,6 +1259,7 @@ def save_figure(figure: plt.Figure, output_base: Path, dpi: int) -> None:
         facecolor="white",
     )
 
+    _publication_typography(figure)
     figure.savefig(
         output_base.with_suffix(".pdf"),
         bbox_inches="tight",
@@ -1581,7 +1622,7 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
     d = paired_summary.mean_proposed_minus_expected_min.dropna()
     limit = max(float(d.abs().max()) if len(d) else .1, .1)
     titles = ["(a) Random", "(b) Expected-demand", "(c) Proposed", "(d) Proposed − Expected-demand"]
-    def panel(fig, ax, i):
+    def panel(fig, ax, i, show_legend=True):
         frame = frames[i]
         col = "mean_nearest_vehicle_time_min" if i < 3 else "mean_proposed_minus_expected_min"
         n = frame.n_requests.fillna(0)
@@ -1604,7 +1645,7 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
         partial = frame.loc[has & valid_n.lt(n)]
         if not partial.empty: partial.boundary.plot(ax=ax, color="#c06000", linestyle=":", linewidth=1.3, zorder=6)
         if roads is not None and not roads.empty:
-            roads.plot(ax=ax, color="#666666", linewidth=.65, alpha=.7, zorder=3)
+            roads.plot(ax=ax, color="#999999", linewidth=.4, alpha=.40, zorder=3)
         zones.boundary.plot(ax=ax, color="#777", linewidth=.4, zorder=5)
         if not gap.empty:
             gap.plot(ax=ax, facecolor="none", edgecolor="#222", hatch="//", linewidth=0, zorder=7)
@@ -1627,26 +1668,29 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
         cb=fig.colorbar(sm, ax=ax, shrink=.73, fraction=.045, pad=.025)
         cb.ax.tick_params(labelsize=12)
         cb.set_label("Mean vehicle-to-origin time (min)" if i<3 else "Time difference (min); negative = shorter", fontsize=12)
-        # Position labels inside the map axes, leaving the colorbar unobstructed.
-        # The leader line anchors the name to a point inside the named district.
+        # Place geographic references in the empty upper-left margin. North-to-south
+        # ordering and matching slots across panels reduce crossing leader lines.
         import textwrap
-        placed = []
-        for name, point in location_labels:
-            px = (point.x - ax.get_xlim()[0]) / (ax.get_xlim()[1] - ax.get_xlim()[0])
-            py = (point.y - ax.get_ylim()[0]) / (ax.get_ylim()[1] - ax.get_ylim()[0])
-            tx, ty = min(max(px, .18), .78), min(max(py + .025, .08), .92)
-            if any(abs(tx-x) < .24 and abs(ty-y) < .085 for x, y in placed):
-                ty = max(.08, ty - .10)
-            placed.append((tx, ty))
-            text = textwrap.fill(name, width=22, break_long_words=True)
-            ax.annotate(text, xy=(point.x, point.y), xycoords="data",
-                        xytext=(tx, ty), textcoords="axes fraction",
-                        ha="center", va="center", fontsize=9, zorder=13,
-                        annotation_clip=True, clip_on=True,
-                        arrowprops={"arrowstyle": "-", "color": "#555555",
-                                    "linewidth": .5},
-                        bbox={"facecolor": "white", "alpha": .85,
-                              "edgecolor": "none", "pad": 1})
+        ordered_labels = sorted(location_labels, key=lambda item: (-item[1].y, item[1].x))
+        label_slots = np.linspace(.92, .48, max(len(ordered_labels), 1))
+        for (name, point), ty in zip(ordered_labels, label_slots):
+            if "homat shmuel" in name.lower() and "har homa" in name.lower():
+                text = "Homat Shmuel\n(Har Homa)"
+            else:
+                text = textwrap.fill(name, width=19, break_long_words=False,
+                                     break_on_hyphens=False)
+            # The arrow and text have separate z-orders: arrows stay under markers.
+            ax.annotate("", xy=(point.x, point.y), xycoords="data",
+                        xytext=(.045, float(ty)), textcoords="axes fraction",
+                        arrowprops={"arrowstyle": "-", "color": "#999999",
+                                    "linewidth": .55, "alpha": .75},
+                        annotation_clip=True, zorder=9)
+            label = ax.text(.035, float(ty), text, transform=ax.transAxes,
+                            ha="left", va="center", fontsize=9, zorder=13,
+                            linespacing=1.15, clip_on=False,
+                            bbox={"facecolor": "white", "alpha": .96,
+                                  "edgecolor": "none", "pad": 2})
+            label._publication_font_pt = 8.5
 
         handles=[Patch(facecolor="none", edgecolor="#222", hatch="//", label="Service-gap area"),
                  Line2D([],[],color="#222",linestyle="--",label="Service-gap TAZ boundary"),
@@ -1659,16 +1703,38 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
         if pts is not None:
             handles.append(Line2D([],[],marker="^",color="none",markerfacecolor="#e00065",
                 markeredgecolor="white",markersize=10,label="Initial vehicle locations"))
-        ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5,-.025), ncol=2,
-                  fontsize=10.5, frameon=False, handlelength=2.3)
+        if show_legend:
+            ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5,-.025), ncol=2,
+                      fontsize=10.5, frameon=False, handlelength=2.3)
+        return handles
+
     for i, suffix in enumerate(["a_random", "b_expected_demand", "c_proposed", "d_difference"]):
-        fig, ax=plt.subplots(figsize=(10,11))
-        panel(fig,ax,i);fig.subplots_adjust(bottom=.23, top=.94)
-        save_figure(fig,output_base.with_name(output_base.name+"_"+suffix),dpi)
-    fig,axes=plt.subplots(2,2,figsize=(20,24))
-    for i,ax in enumerate(axes.ravel()): panel(fig,ax,i)
-    fig.subplots_adjust(hspace=.55,wspace=.3,bottom=.15,top=.95)
-    save_figure(fig,output_base,dpi)
+        fig, ax = plt.subplots(figsize=(10, 11))
+        panel(fig, ax, i, show_legend=True)
+        fig.subplots_adjust(bottom=.23, top=.94)
+        save_figure(fig, output_base.with_name(output_base.name+"_"+suffix), dpi)
+
+    fig, axes = plt.subplots(2, 2, figsize=(20, 24))
+    common_handles = None
+    for i, ax in enumerate(axes.ravel()):
+        handles = panel(fig, ax, i, show_legend=False)
+        if common_handles is None:
+            common_handles = handles
+    # One shared legend; use wording valid for the paired-difference panel as well.
+    for handle in common_handles:
+        if handle.get_label() == "No valid road time":
+            handle.set_label("No valid road time (paired in d)")
+    # Vehicle points may only exist for some strategies.
+    if not any(h.get_label() == "Initial vehicle locations" for h in common_handles):
+        if any(p is not None and not p.empty for p in vehicle_points.values()):
+            common_handles.append(Line2D([], [], marker="^", color="none",
+                markerfacecolor="#e00065", markeredgecolor="white", markersize=10,
+                label="Initial vehicle locations"))
+    fig.legend(handles=common_handles, loc="lower center", bbox_to_anchor=(.5, .012),
+               ncol=2, frameon=False, handlelength=2.3, columnspacing=2.0,
+               labelspacing=.65)
+    fig.subplots_adjust(hspace=.14, wspace=.23, bottom=.18, top=.95)
+    save_figure(fig, output_base, dpi)
     for i, frame in enumerate(frames):
         n = frame.n_requests.fillna(0)
         nvalid = frame["n_with_road_time" if i < 3 else "n_paired_requests"].fillna(0)
@@ -1676,7 +1742,7 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
             ["no_evaluated_requests", "no_valid_road_time", "partial_road_time_coverage"], default="valid")
         frame.drop(columns="geometry").to_csv(output_base.with_name(output_base.name+f"_panel_{i+1}_audit.csv"),index=False)
     output_base.with_name("Map2_caption.txt").write_text(
-        "Map 2. Spatial effects of vehicle prepositioning. Panels show equal-scenario means of "
+        "Figure 5.2.1. Spatial effects of vehicle prepositioning. Panels show equal-scenario means of "
         "road travel times from initial vehicles to request origins; (d) uses matched-request "
         "Proposed minus Expected-demand differences within each scenario, then equal scenario averaging. "
         "Negative differences indicate shorter times. Pale beige vertical hatching denotes no evaluated requests; crosshatching "
@@ -1690,7 +1756,10 @@ def plot_map(zones, roads, gap_zone_keys, zone_summary, paired_summary, vehicle_
         "within the named TAZs. Labels identify southern gap-area time reductions, northeastern time "
         "increases, a northern gap area, a central reference and a western unevaluated area, where eligible. "
         "Directional sectors use coordinate terciles; directional-effect labels require at least the "
-        "minimum request count and complete paired time coverage. These are descriptive examples, "
+        "minimum request count and complete paired time coverage. Geographic labels are placed in "
+        "the upper-left empty margin with leader lines to their original TAZ anchor points. "
+        "The four-panel figure uses a shared legend; reference roads are deliberately subdued. "
+        "These are descriptive examples, "
         "not tests of local statistical significance. The same names and positions are used across all four panels.", encoding="utf-8")
 
 

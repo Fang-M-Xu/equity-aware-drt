@@ -38,6 +38,14 @@ outputs/paper_results/chapter5_multimodal/
     Figure_5_4_2_representative_taz.csv
 """
 
+import sys
+from pathlib import Path
+from pyproj import datadir
+
+datadir.set_data_dir(
+    str(Path(sys.prefix) / "Library" / "share" / "proj")
+)
+
 import argparse
 import re
 from typing import Iterable
@@ -121,6 +129,53 @@ ZONE_NAME_ALIASES = [
     "shem_engl",
     "name",
 ]
+
+
+
+# Publication typography: sizes refer to the final manuscript width in inches.
+# Set this to the actual inserted width; use 3.4 for an individual half-page panel.
+PUBLICATION_WIDTH_IN = 7.0
+
+def _publication_typography(fig):
+    """Normalize text at export, including legends and colorbar tick labels."""
+    from matplotlib.text import Text
+    import textwrap
+    scale = fig.get_figwidth() / PUBLICATION_WIDTH_IN
+    for item in fig.findobj(match=Text):
+        if item.get_text().strip():
+            item.set_fontfamily("DejaVu Sans")
+            item.set_fontsize(9.5 * scale)
+    for ax in fig.axes:
+        for label in (ax.xaxis.label, ax.yaxis.label):
+            label.set_fontsize(10.5 * scale)
+        for title in (ax.title, ax._left_title, ax._right_title):
+            title.set_fontsize(10.5 * scale)
+            title.set_fontweight("bold")
+            if title.get_text():
+                title.set_text(title.get_text().replace("\n", " "))
+                title.set_wrap(False)
+    # Fit the longest title to its panel; keep all panel titles the same size.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    title_items = [(ax, title) for ax in fig.axes
+                   for title in (ax.title, ax._left_title, ax._right_title)
+                   if title.get_text().strip()]
+    fit = min([1.0] + [ax.get_window_extent(renderer).width * .98 /
+               max(title.get_window_extent(renderer).width, 1)
+               for ax, title in title_items])
+    # Apply the same fit factor to all four titles.
+    for ax, title in title_items:
+        title.set_fontsize(10.5 * scale * fit)
+
+    if fig._suptitle is not None:
+        fig._suptitle.set_fontsize(10.5 * scale)
+    # Keep vector-export text editable and raster exports sharp.
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42,
+                         "svg.fonttype": "none", "savefig.dpi": 600})
+    for legend in fig.legends:
+        for text in legend.get_texts():
+            text.set_fontsize(8.5 * scale)
+
 
 
 def parse_args() -> argparse.Namespace:
@@ -1772,7 +1827,7 @@ def main() -> None:
         axes[0, 0],
         mapped,
         "transit_within_15_rate",
-        "(a) GTFS fixed-route transit within 15 minutes",
+        "(a) GTFS accessibility within 15 min",
         "n_requests",
         args.minimum_zone_requests,
         gap_keys,
@@ -1785,7 +1840,7 @@ def main() -> None:
         axes[0, 1],
         mapped,
         "drt_within_15_rate",
-        "(b) DRT within 15 minutes",
+        "(b) DRT accessibility within 15 min",
         "n_requests",
         args.minimum_zone_requests,
         gap_keys,
@@ -1812,7 +1867,7 @@ def main() -> None:
         axes[1, 0],
         mapped,
         "drt_minus_transit_pp",
-        "(c) DRT − GTFS accessibility difference (percentage points)",
+        "(c) Accessibility gain: DRT − GTFS (pp)",
         "n_requests",
         args.minimum_zone_requests,
         gap_keys,
@@ -1828,7 +1883,7 @@ def main() -> None:
         axes[1, 1],
         mapped,
         "transit_disadvantage_conversion_rate",
-        "(d) DRT conversion of transit-disadvantaged trips",
+        "(d) DRT conversion of GTFS-inaccessible trips",
         "n_transit_disadvantaged",
         args.minimum_transit_disadvantaged,
         gap_keys,
@@ -1855,7 +1910,7 @@ def main() -> None:
         ),
     ]
 
-    fig.legend(
+    legend_obj = fig.legend(
         handles=legend_handles,
         loc="lower center",
         ncol=2,
@@ -1864,6 +1919,7 @@ def main() -> None:
     )
 
 
+    _publication_typography(fig)
     fig.tight_layout(
         rect=(0, 0.065, 1, 0.97)
     )
@@ -1873,12 +1929,14 @@ def main() -> None:
         / "Figure_5_4_2_spatial_accessibility_gains"
     )
 
+    _publication_typography(fig)
     fig.savefig(
         output_base.with_suffix(".png"),
         dpi=args.dpi,
         bbox_inches="tight",
     )
 
+    _publication_typography(fig)
     fig.savefig(
         output_base.with_suffix(".pdf"),
         bbox_inches="tight",
