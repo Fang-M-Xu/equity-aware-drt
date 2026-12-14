@@ -457,10 +457,39 @@ Table_5_5_2_computational_performance.tex
 Table_5_5_2_computational_performance_audit.csv
 ```
 
-### 5.verify transit travel times
+
+## Adding validation code
+### 1.verify transit travel times
 ```powershell
 python .\scripts\verify_transit_travel_times.py `
   --config .\configs\base.yaml `
   --scenario-id 0 `
   --limit 40
+```
+
+
+### 2.spatial validation and joint-distribution checks for synthetic requests 
+```powershell
+python .\scripts\17_validate_spatial_joint.py `
+  --config .\configs\base.yaml `
+  --top-pairs 10 `
+  --dpi 600
+```
+
+Input files:
+```powershell
+outputs\metrics\lightgbm_test_predictions.parquet
+data\processed\model_inputs\survey_trips_test_routed.parquet
+outputs\forecast_scenarios\forecast_scenario_*.parquet
+```
+
+Output files:
+```powershell
+outputs\paper_results\chapter5_1_model\additional_validation
+Table_A_spatial_errors_by_zone.csv
+Figure_A_spatial_diagnostics.png
+Joint_OD_full_distribution.csv
+Joint_destination_activity_full_distribution.csv
+Figure_joint_OD.png
+Figure_joint_destination_activity.png
 ```
